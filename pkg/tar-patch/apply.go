@@ -23,7 +23,21 @@ const (
 	maxZstdDictPayloadSize = 100 * 1024 * 1024 // 100MB
 	// maxZstdDictSourceSize limits source file size read as a raw dictionary
 	maxZstdDictSourceSize = 256 * 1024 * 1024 // 256MB
+	// maxPluginPatchPayloadSize limits a named-plugin patch payload
+	maxPluginPatchPayloadSize = 100 * 1024 * 1024 // 100MB
+	// maxPluginPatchSourceSize limits source file size read for a plugin patch
+	maxPluginPatchSourceSize = 256 * 1024 * 1024 // 256MB
+	// maxPluginNameSize limits the plugin name embedded in a patch op
+	maxPluginNameSize = 256
 )
+
+// ContentDiffPlugin is the apply-side counterpart of a tar-diff
+// ContentDiffPlugin: it reverses a patch produced by that plugin's Diff,
+// looked up by the Name recorded in the delta stream at diff time.
+type ContentDiffPlugin interface {
+	Name() string
+	Apply(oldData, patch []byte) (newData []byte, err error)
+}
 
 // DataSource provides an interface for reading data during patch application.
 type DataSource interface {
@@ -92,8 +106,17 @@ func (f *FilesystemDataSource) Seek(offset int64, whence int) (int64, error) {
 	return f.currentFile.Seek(offset, whence)
 }
 
-// Apply applies a binary patch from a delta reader to produce output using the data source.
+// Apply applies a binary patch from a delta reader to produce output using
+// the data source. It cannot resolve patches produced by a
+// ContentDiffPlugin; use ApplyWithPlugins for deltas that may contain them.
 func Apply(delta io.Reader, dataSource DataSource, dst io.Writer) error {
+	return ApplyWithPlugins(delta, dataSource, dst)
+}
+
+// ApplyWithPlugins is Apply, additionally dispatching named-plugin patch
+// ops to a matching plugin by Name(). A patch op whose name doesn't match
+// any provided plugin is an error.
+func ApplyWithPlugins(delta io.Reader, dataSource DataSource, dst io.Writer, plugins ...ContentDiffPlugin) error {
 	buf := make([]byte, len(protocol.DeltaHeader))
 	_, err := io.ReadFull(delta, buf)
 	if err != nil {
@@ -188,12 +211,73 @@ func Apply(delta io.Reader, dataSource DataSource, dst io.Writer) error {
 			if err := applyZstdDict(r, dataSource, dst, size); err != nil {
 				return err
 			}
+		case protocol.DeltaOpPluginData:
+			if err := applyPluginPatch(r, dataSource, dst, size, plugins); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unexpected delta op %d", op)
 		}
 	}
 
 	return nil
+}
+
+func applyPluginPatch(r io.Reader, dataSource DataSource, dst io.Writer, size uint64, plugins []ContentDiffPlugin) error {
+	if size > maxPluginPatchPayloadSize {
+		return fmt.Errorf("plugin patch payload size %d exceeds maximum allowed %d", size, maxPluginPatchPayloadSize)
+	}
+
+	lr := io.LimitReader(r, int64(size))
+	br := bufio.NewReader(lr)
+
+	nameLen, err := binary.ReadUvarint(br)
+	if err != nil {
+		return fmt.Errorf("reading plugin name length: %w", err)
+	}
+	if nameLen > maxPluginNameSize {
+		return fmt.Errorf("plugin name size %d exceeds maximum allowed %d", nameLen, maxPluginNameSize)
+	}
+	nameBytes := make([]byte, nameLen)
+	if _, err := io.ReadFull(br, nameBytes); err != nil {
+		return fmt.Errorf("reading plugin name: %w", err)
+	}
+	name := string(nameBytes)
+
+	var plugin ContentDiffPlugin
+	for _, p := range plugins {
+		if p.Name() == name {
+			plugin = p
+			break
+		}
+	}
+	if plugin == nil {
+		return fmt.Errorf("no plugin registered for name %q", name)
+	}
+
+	patch, err := io.ReadAll(br)
+	if err != nil {
+		return fmt.Errorf("reading plugin patch bytes: %w", err)
+	}
+
+	if _, err := dataSource.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	oldData, err := io.ReadAll(io.LimitReader(dataSource, maxPluginPatchSourceSize+1))
+	if err != nil {
+		return err
+	}
+	if len(oldData) > maxPluginPatchSourceSize {
+		return fmt.Errorf("plugin patch source size exceeds maximum allowed %d", maxPluginPatchSourceSize)
+	}
+
+	newData, err := plugin.Apply(oldData, patch)
+	if err != nil {
+		return fmt.Errorf("plugin %q apply: %w", name, err)
+	}
+
+	_, err = dst.Write(newData)
+	return err
 }
 
 func applyZstdDict(r io.Reader, dataSource DataSource, dst io.Writer, size uint64) error {

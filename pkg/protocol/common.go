@@ -5,12 +5,13 @@ import "path/filepath"
 
 // Delta operation constants define the types of operations in a delta file.
 const (
-	DeltaOpData     = iota // Raw data operation
-	DeltaOpOpen     = iota // Open file operation
-	DeltaOpCopy     = iota // Copy from source operation
-	DeltaOpAddData  = iota // Add new data operation
-	DeltaOpSeek     = iota // Seek operation
-	DeltaOpZstdDict = iota // zstd dictionary patch against open source file
+	DeltaOpData       = iota // Raw data operation
+	DeltaOpOpen       = iota // Open file operation
+	DeltaOpCopy       = iota // Copy from source operation
+	DeltaOpAddData    = iota // Add new data operation
+	DeltaOpSeek       = iota // Seek operation
+	DeltaOpZstdDict   = iota // zstd dictionary patch against open source file
+	DeltaOpPluginData = iota // named-plugin patch against open source file
 )
 
 // DeltaHeader is the magic header bytes for tar-diff files.

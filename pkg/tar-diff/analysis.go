@@ -237,19 +237,25 @@ func analyzeTar(tarMaybeCompressed io.Reader, applyWhiteouts bool) (*tarInfo, er
 }
 
 // This is not called for files that can be used as-is, only for files that would
-// be diffed with bsdiff or rollsums
-func isDeltaCandidate(file *tarFileInfo) bool {
-	// Look for known non-delta-able files (currently just compression)
+// be diffed with bsdiff, rollsums, or a plugin.
+func isDeltaCandidate(file *tarFileInfo, plugins []ContentDiffPlugin) bool {
+	// Look for known non-delta-able files (currently just compression).
 	// NB: We explicitly don't have .gz here in case someone might be
 	// using --rsyncable for that.
+	nonDeltaable := false
 	for _, basename := range file.basenames {
 		if strings.HasSuffix(basename, ".xz") ||
 			strings.HasSuffix(basename, ".bz2") {
-			return false
+			nonDeltaable = true
+			break
 		}
 	}
+	if !nonDeltaable {
+		return true
+	}
 
-	return true
+	// A registered plugin may still know how to diff this format.
+	return selectPlugin(plugins, file.basenames) != nil
 }
 
 func nameIsSimilar(a *tarFileInfo, b *tarFileInfo, fuzzy int) bool {
@@ -460,7 +466,7 @@ func isDeltaSourceCandidate(s *sourceInfo) bool {
 	return s.sourcePath != ""
 }
 
-func findFuzzyDeltaSource(sourceInfos []sourceInfo, targetFile *tarFileInfo) *sourceInfo {
+func findFuzzyDeltaSource(sourceInfos []sourceInfo, targetFile *tarFileInfo, plugins []ContentDiffPlugin) *sourceInfo {
 	// Check for moved (first) or renamed (second) versions
 	for fuzzy := 0; fuzzy < 2; fuzzy++ {
 		var source *sourceInfo
@@ -471,8 +477,8 @@ func findFuzzyDeltaSource(sourceInfos []sourceInfo, targetFile *tarFileInfo) *so
 			if !isDeltaSourceCandidate(s) {
 				continue
 			}
-			// Skip files that make no sense to delta (like compressed files)
-			if !isDeltaCandidate(s.file) {
+			// Skip files that make no sense to delta (like compressed files, unless a plugin handles them)
+			if !isDeltaCandidate(s.file, plugins) {
 				continue
 			}
 			// We're looking for moved files, or renames to "similar names"
@@ -515,7 +521,7 @@ func analyzeForDelta(sources *SourceAnalysis, newTar *tarInfo, oldFiles []io.Rea
 		if sha1Source != nil && file.size == sha1Source.file.size {
 			source = sha1Source
 		}
-		if source == nil && isDeltaCandidate(file) {
+		if source == nil && isDeltaCandidate(file, options.plugins) {
 			// No exact match, try to find a useful source
 
 			// Check if any of the target file's paths match a source file
@@ -527,11 +533,11 @@ func analyzeForDelta(sources *SourceAnalysis, newTar *tarInfo, oldFiles []io.Rea
 				}
 			}
 
-			if s != nil && isDeltaCandidate(s.file) && sizeIsSimilar(file, s.file) {
+			if s != nil && isDeltaCandidate(s.file, options.plugins) && sizeIsSimilar(file, s.file) {
 				usedForDelta = true
 				source = s
 			} else {
-				source = findFuzzyDeltaSource(sources.sourceInfos, file)
+				source = findFuzzyDeltaSource(sources.sourceInfos, file, options.plugins)
 				if source != nil {
 					usedForDelta = true
 				}

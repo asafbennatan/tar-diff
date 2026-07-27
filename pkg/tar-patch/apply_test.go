@@ -328,6 +328,117 @@ func TestApply_DeltaOpZstdDict(t *testing.T) {
 	}
 }
 
+// fakeApplyPlugin is a minimal ContentDiffPlugin for apply-side tests: it
+// treats the patch bytes as the literal output, ignoring oldData, so tests
+// can focus on op parsing and plugin dispatch rather than any real diff
+// algorithm.
+type fakeApplyPlugin struct {
+	name    string
+	applyFn func(old, patch []byte) ([]byte, error)
+}
+
+func (p *fakeApplyPlugin) Name() string { return p.name }
+func (p *fakeApplyPlugin) Apply(old, patch []byte) ([]byte, error) {
+	if p.applyFn != nil {
+		return p.applyFn(old, patch)
+	}
+	return patch, nil
+}
+
+func TestApply_DeltaOpPluginData(t *testing.T) {
+	filename := "base.txt"
+	oldData := []byte("old content")
+	patchPayload := []byte("patch bytes")
+
+	nameLenBuf := make([]byte, binary.MaxVarintLen64)
+	n := binary.PutUvarint(nameLenBuf, uint64(len("test-plugin")))
+	opData := append([]byte{}, nameLenBuf[:n]...)
+	opData = append(opData, []byte("test-plugin")...)
+	opData = append(opData, patchPayload...)
+
+	delta := createDeltaStream(t, []deltaOp{
+		{code: protocol.DeltaOpOpen, size: uint64(len(filename)), data: []byte(filename)},
+		{code: protocol.DeltaOpPluginData, size: uint64(len(opData)), data: opData},
+	})
+
+	var output bytes.Buffer
+	ds := newMockDataSource()
+	ds.AddFile(filename, oldData)
+
+	var gotOld []byte
+	plugin := &fakeApplyPlugin{name: "test-plugin", applyFn: func(old, patch []byte) ([]byte, error) {
+		gotOld = old
+		return append([]byte("applied:"), patch...), nil
+	}}
+
+	if err := ApplyWithPlugins(delta, ds, &output, plugin); err != nil {
+		t.Fatalf("ApplyWithPlugins failed: %v", err)
+	}
+	if !bytes.Equal(gotOld, oldData) {
+		t.Errorf("plugin received old data %q, want %q", gotOld, oldData)
+	}
+	want := append([]byte("applied:"), patchPayload...)
+	if !bytes.Equal(output.Bytes(), want) {
+		t.Errorf("expected output %q, got %q", want, output.Bytes())
+	}
+}
+
+func TestApply_DeltaOpPluginDataUnknownPlugin(t *testing.T) {
+	filename := "base.txt"
+	nameLenBuf := make([]byte, binary.MaxVarintLen64)
+	n := binary.PutUvarint(nameLenBuf, uint64(len("unregistered")))
+	opData := append([]byte{}, nameLenBuf[:n]...)
+	opData = append(opData, []byte("unregistered")...)
+	opData = append(opData, []byte("patch")...)
+
+	delta := createDeltaStream(t, []deltaOp{
+		{code: protocol.DeltaOpOpen, size: uint64(len(filename)), data: []byte(filename)},
+		{code: protocol.DeltaOpPluginData, size: uint64(len(opData)), data: opData},
+	})
+
+	var output bytes.Buffer
+	ds := newMockDataSource()
+	ds.AddFile(filename, []byte("old content"))
+
+	err := Apply(delta, ds, &output)
+	if err == nil {
+		t.Fatal("expected error for an unregistered plugin name, got nil")
+	}
+	if !strings.Contains(err.Error(), `no plugin registered for name "unregistered"`) {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestApply_DeltaOpPluginDataPropagatesPluginError(t *testing.T) {
+	filename := "base.txt"
+	nameLenBuf := make([]byte, binary.MaxVarintLen64)
+	n := binary.PutUvarint(nameLenBuf, uint64(len("failing-plugin")))
+	opData := append([]byte{}, nameLenBuf[:n]...)
+	opData = append(opData, []byte("failing-plugin")...)
+	opData = append(opData, []byte("patch")...)
+
+	delta := createDeltaStream(t, []deltaOp{
+		{code: protocol.DeltaOpOpen, size: uint64(len(filename)), data: []byte(filename)},
+		{code: protocol.DeltaOpPluginData, size: uint64(len(opData)), data: opData},
+	})
+
+	var output bytes.Buffer
+	ds := newMockDataSource()
+	ds.AddFile(filename, []byte("old content"))
+
+	plugin := &fakeApplyPlugin{name: "failing-plugin", applyFn: func(old, patch []byte) ([]byte, error) {
+		return nil, fmt.Errorf("boom")
+	}}
+
+	err := ApplyWithPlugins(delta, ds, &output, plugin)
+	if err == nil {
+		t.Fatal("expected error propagated from a failing plugin, got nil")
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Errorf("expected underlying plugin error to be wrapped, got: %v", err)
+	}
+}
+
 func TestApply_InvalidHeader(t *testing.T) {
 	delta := bytes.NewReader([]byte("invalid header data"))
 

@@ -188,6 +188,33 @@ func (g *deltaGenerator) generateForFileWithrollsums(info *targetInfo) error {
 	return nil
 }
 
+func (g *deltaGenerator) generateForFileWithPlugin(info *targetInfo, plugin ContentDiffPlugin) error {
+	file := info.file
+	source := info.source
+
+	if err := g.deltaWriter.SetCurrentFile(source.sourcePath); err != nil {
+		return err
+	}
+
+	oldData, err := g.readSourceData(source, 0, source.file.size)
+	if err != nil {
+		return err
+	}
+
+	newData, err := g.readN(file.size)
+	if err != nil {
+		return err
+	}
+
+	patch, err := plugin.Diff(oldData, newData)
+	if err != nil {
+		// Plugin declined this specific content; fall back to storing it
+		// whole, using the bytes already read rather than re-reading them.
+		return g.deltaWriter.WriteContent(newData)
+	}
+	return g.deltaWriter.WritePluginPatch(plugin.Name(), patch)
+}
+
 func (g *deltaGenerator) generateForFile(info *targetInfo) error {
 	file := info.file
 	sourceFile := info.source.file
@@ -201,16 +228,19 @@ func (g *deltaGenerator) generateForFile(info *targetInfo) error {
 		return nil
 	}
 
-	switch {
-	case sourceFile.sha1 == file.sha1 && sourceFile.size == file.size:
+	if sourceFile.sha1 == file.sha1 && sourceFile.size == file.size {
 		// Reuse exact file from old tar
 		if err := g.deltaWriter.WriteOldFile(info.source.sourcePath, uint64(sourceFile.size)); err != nil {
 			return err
 		}
+		return g.skipRest()
+	}
 
-		if err := g.skipRest(); err != nil {
-			return err
-		}
+	if plugin := selectPlugin(g.options.plugins, file.basenames); plugin != nil {
+		return g.generateForFileWithPlugin(info, plugin)
+	}
+
+	switch {
 	case maxBsdiffSize == 0 || (file.size < maxBsdiffSize && sourceFile.size < maxBsdiffSize):
 		if g.options.binaryDiffMethod == BinaryDiffZstd {
 			return g.generateForFileWithZstd(info)
@@ -319,6 +349,7 @@ type Options struct {
 	ignoreSourcePrefixes []string
 	tmpDir               string
 	applyWhiteouts       bool
+	plugins              []ContentDiffPlugin
 }
 
 // SetCompressionLevel sets the zstd compression level for the outer delta stream.
@@ -378,6 +409,13 @@ func (o *Options) SetTmpDir(dir string) {
 // If a file has multiple names (hardlinks), any non-ignored name makes the file usable.
 func (o *Options) SetIgnoreSourcePrefixes(prefixes []string) {
 	o.ignoreSourcePrefixes = prefixes
+}
+
+// RegisterPlugin adds a format-aware content diff plugin, tried in
+// registration order for each delta candidate before the built-in
+// bsdiff/zstd/rollsum backends. See ContentDiffPlugin.
+func (o *Options) RegisterPlugin(p ContentDiffPlugin) {
+	o.plugins = append(o.plugins, p)
 }
 
 // SetApplyWhiteouts enables docker/OCI-style whiteout processing when analyzing

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -559,7 +560,7 @@ func TestIsDeltaCandidate(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result := isDeltaCandidate(test.file)
+			result := isDeltaCandidate(test.file, nil)
 			if result != test.expected {
 				t.Errorf("isDeltaCandidate() = %v, expected %v", result, test.expected)
 			}
@@ -570,9 +571,44 @@ func TestIsDeltaCandidate(t *testing.T) {
 func TestIsDeltaCandidateWithBz2(t *testing.T) {
 	file := &tarFileInfo{size: 1024, basenames: []string{"archive.bz2"}}
 
-	result := isDeltaCandidate(file)
+	result := isDeltaCandidate(file, nil)
 	if result {
 		t.Error("Expected isDeltaCandidate to return false for .bz2 file")
+	}
+}
+
+type fakePlugin struct {
+	name        string
+	mayApplyExt string
+	diffFn      func(old, new []byte) ([]byte, error)
+}
+
+func (p *fakePlugin) Name() string { return p.name }
+func (p *fakePlugin) MayApply(basenames []string) bool {
+	for _, b := range basenames {
+		if strings.HasSuffix(b, p.mayApplyExt) {
+			return true
+		}
+	}
+	return false
+}
+func (p *fakePlugin) Diff(old, new []byte) ([]byte, error) { return p.diffFn(old, new) }
+
+func TestIsDeltaCandidateWithMatchingPlugin(t *testing.T) {
+	file := &tarFileInfo{size: 1024, basenames: []string{"archive.xz"}}
+	plugin := &fakePlugin{name: "test-xz", mayApplyExt: ".xz"}
+
+	if !isDeltaCandidate(file, []ContentDiffPlugin{plugin}) {
+		t.Error("expected isDeltaCandidate to return true for .xz when a matching plugin is registered")
+	}
+}
+
+func TestIsDeltaCandidateWithNonMatchingPlugin(t *testing.T) {
+	file := &tarFileInfo{size: 1024, basenames: []string{"archive.xz"}}
+	plugin := &fakePlugin{name: "test-zip", mayApplyExt: ".zip"}
+
+	if isDeltaCandidate(file, []ContentDiffPlugin{plugin}) {
+		t.Error("expected isDeltaCandidate to return false for .xz when no registered plugin claims it")
 	}
 }
 

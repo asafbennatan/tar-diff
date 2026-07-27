@@ -196,6 +196,27 @@ func (d *deltaWriter) WriteZstdDict(data []byte) error {
 	return d.writeOp(protocol.DeltaOpZstdDict, uint64(len(data)), data)
 }
 
+// WritePluginPatch records a patch produced by a named ContentDiffPlugin
+// against the open source file. The op data is a varint-length-prefixed
+// plugin name followed by the raw patch bytes, so tar-patch can dispatch
+// to a matching plugin, by name, without needing a fixed op per plugin.
+func (d *deltaWriter) WritePluginPatch(pluginName string, patch []byte) error {
+	if err := d.FlushBuffer(); err != nil {
+		return err
+	}
+
+	nameBytes := []byte(pluginName)
+	nameLenBuf := make([]byte, binary.MaxVarintLen64)
+	nameLenSize := binary.PutUvarint(nameLenBuf, uint64(len(nameBytes)))
+
+	data := make([]byte, 0, nameLenSize+len(nameBytes)+len(patch))
+	data = append(data, nameLenBuf[:nameLenSize]...)
+	data = append(data, nameBytes...)
+	data = append(data, patch...)
+
+	return d.writeOp(protocol.DeltaOpPluginData, uint64(len(data)), data)
+}
+
 func (d *deltaWriter) Write(data []byte) (int, error) {
 	n := len(data)
 	err := d.WriteContent(data)
