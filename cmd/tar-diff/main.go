@@ -25,9 +25,12 @@ func (p *prefixList) Set(value string) error {
 }
 
 var version = flag.Bool("version", false, "Show version")
-var compressionLevel = flag.Int("compression-level", 3, "zstd compression level (outer delta stream and zstd binary-diff patches)")
+var compressionLevel = flag.Int("compression-level", 3, "zstd compression level for the outer delta stream")
 var maxBsdiffSize = flag.Int("max-bsdiff-size", 192, "Max file size in megabytes to consider for binary diff (bsdiff/zstd), or 0 for no limit")
 var binaryDiff = flag.String("binary-diff", "bsdiff", "Per-file binary diff method: bsdiff or zstd")
+var zstdDiffLevel = flag.Int("zstd-diff-level", -1, "zstd level for dictionary patches (-1 = use --compression-level)")
+var zstdDiffWindow = flag.Int("zstd-diff-window", 0, "zstd window size in MiB for dictionary patches (0 = auto from source size)")
+var zstdDiffFallbackRaw = flag.Bool("zstd-diff-fallback-raw", true, "emit raw data when a zstd dictionary patch is not smaller")
 var tmpDir = flag.String("tmp-dir", defaultTmpDir, "Directory for temporary files")
 var applyWhiteouts = flag.Bool("apply-whiteouts", false, "Apply docker/OCI whiteout files when analyzing old tar layers")
 var sourcePrefixes prefixList
@@ -104,6 +107,13 @@ func realMain() int {
 		log.Printf("Error: invalid --binary-diff %q (want bsdiff or zstd)", *binaryDiff)
 		return 1
 	}
+	options.SetZstdDiffLevel(*zstdDiffLevel)
+	if *zstdDiffWindow < 0 {
+		log.Printf("Error: invalid --zstd-diff-window %d", *zstdDiffWindow)
+		return 1
+	}
+	options.SetZstdDiffWindow(*zstdDiffWindow * 1024 * 1024)
+	options.SetZstdDiffFallbackRaw(*zstdDiffFallbackRaw)
 	if len(sourcePrefixes) > 0 {
 		options.SetSourcePrefixes(sourcePrefixes)
 	}

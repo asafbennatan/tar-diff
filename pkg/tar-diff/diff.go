@@ -118,9 +118,18 @@ func (g *deltaGenerator) generateForFileWithZstd(info *targetInfo) error {
 		return err
 	}
 
-	patch, err := zstdPatchFrom(oldData, newData, g.options.compressionLevel)
+	windowSize, err := zstdWindowSize(len(oldData), g.options.zstdDiffWindow)
 	if err != nil {
 		return err
+	}
+
+	patch, err := zstdPatchFrom(oldData, newData, g.options.effectiveZstdDiffLevel(), windowSize)
+	if err != nil {
+		return err
+	}
+
+	if g.options.zstdDiffFallbackRaw && len(patch) >= len(newData) {
+		return g.deltaWriter.WriteContent(newData)
 	}
 
 	return g.deltaWriter.WriteZstdDict(patch)
@@ -303,14 +312,16 @@ type Options struct {
 	compressionLevel     int
 	maxBsdiffSize        int64
 	binaryDiffMethod     BinaryDiffMethod
+	zstdDiffLevel        int  // <0 means use compressionLevel
+	zstdDiffWindow       int  // bytes; 0 means auto from source size
+	zstdDiffFallbackRaw  bool // emit raw DATA when zstd patch is not smaller
 	sourcePrefixes       []string
 	ignoreSourcePrefixes []string
 	tmpDir               string
 	applyWhiteouts       bool
 }
 
-// SetCompressionLevel sets the zstd compression level for the outer delta
-// stream and, when using BinaryDiffZstd, for per-file dictionary patches.
+// SetCompressionLevel sets the zstd compression level for the outer delta stream.
 func (o *Options) SetCompressionLevel(compressionLevel int) {
 	o.compressionLevel = compressionLevel
 }
@@ -324,6 +335,31 @@ func (o *Options) SetMaxBsdiffFileSize(maxBsdiffSize int64) {
 // SetBinaryDiffMethod selects the per-file binary diff backend.
 func (o *Options) SetBinaryDiffMethod(method BinaryDiffMethod) {
 	o.binaryDiffMethod = method
+}
+
+// SetZstdDiffLevel sets the zstd level for per-file dictionary patches.
+// Pass a negative value to reuse SetCompressionLevel.
+func (o *Options) SetZstdDiffLevel(level int) {
+	o.zstdDiffLevel = level
+}
+
+// SetZstdDiffWindow sets the zstd window size in bytes for dictionary patches.
+// Pass 0 to size the window automatically from the source file (power of two).
+func (o *Options) SetZstdDiffWindow(windowBytes int) {
+	o.zstdDiffWindow = windowBytes
+}
+
+// SetZstdDiffFallbackRaw controls whether a zstd dictionary patch that is not
+// smaller than the raw new file is replaced with a raw DATA op.
+func (o *Options) SetZstdDiffFallbackRaw(enabled bool) {
+	o.zstdDiffFallbackRaw = enabled
+}
+
+func (o *Options) effectiveZstdDiffLevel() int {
+	if o.zstdDiffLevel < 0 {
+		return o.compressionLevel
+	}
+	return o.zstdDiffLevel
 }
 
 // SetSourcePrefixes sets path prefixes to filter which source files can be used for delta.
@@ -358,6 +394,9 @@ func NewOptions() *Options {
 		compressionLevel:     3,
 		maxBsdiffSize:        defaultMaxBsdiffSize,
 		binaryDiffMethod:     BinaryDiffBsdiff,
+		zstdDiffLevel:        -1,
+		zstdDiffWindow:       0,
+		zstdDiffFallbackRaw:  true,
 		sourcePrefixes:       nil,
 		ignoreSourcePrefixes: nil,
 	}

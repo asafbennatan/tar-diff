@@ -16,7 +16,11 @@ func TestZstdPatchFromRoundTrip(t *testing.T) {
 	oldData := []byte("The quick brown fox jumps over the lazy dog")
 	newData := []byte("The quick red fox runs over the lazy cat")
 
-	patch, err := zstdPatchFrom(oldData, newData, 3)
+	window, err := zstdWindowSize(len(oldData), 0)
+	if err != nil {
+		t.Fatalf("zstdWindowSize failed: %v", err)
+	}
+	patch, err := zstdPatchFrom(oldData, newData, 3, window)
 	if err != nil {
 		t.Fatalf("zstdPatchFrom failed: %v", err)
 	}
@@ -101,5 +105,44 @@ func TestOptionsSetBinaryDiffMethod(t *testing.T) {
 	options.SetBinaryDiffMethod(BinaryDiffZstd)
 	if options.binaryDiffMethod != BinaryDiffZstd {
 		t.Fatalf("expected BinaryDiffZstd, got %v", options.binaryDiffMethod)
+	}
+}
+
+func TestZstdDiffOptionDefaults(t *testing.T) {
+	options := NewOptions()
+	if options.zstdDiffLevel != -1 {
+		t.Fatalf("expected zstdDiffLevel -1, got %d", options.zstdDiffLevel)
+	}
+	if options.effectiveZstdDiffLevel() != options.compressionLevel {
+		t.Fatalf("expected effective level %d, got %d", options.compressionLevel, options.effectiveZstdDiffLevel())
+	}
+	if !options.zstdDiffFallbackRaw {
+		t.Fatal("expected zstdDiffFallbackRaw default true")
+	}
+
+	options.SetZstdDiffLevel(9)
+	if options.effectiveZstdDiffLevel() != 9 {
+		t.Fatalf("expected effective level 9, got %d", options.effectiveZstdDiffLevel())
+	}
+}
+
+func TestZstdWindowSize(t *testing.T) {
+	w, err := zstdWindowSize(100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w < 100 {
+		t.Fatalf("auto window %d smaller than source", w)
+	}
+	if w&(w-1) != 0 {
+		t.Fatalf("auto window %d not power of two", w)
+	}
+
+	w, err = zstdWindowSize(100, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w != 1<<20 {
+		t.Fatalf("got window %d, want %d", w, 1<<20)
 	}
 }
