@@ -19,6 +19,10 @@ const (
 	maxFilenameSize = 4 * 1024 // 4KB limit for filenames
 	// maxAddDataSize prevents DoS attacks via excessive memory allocation for AddData operations
 	maxAddDataSize = 100 * 1024 * 1024 // 100MB limit for AddData operations
+	// maxZstdDictPayloadSize limits compressed zstd dictionary-patch payloads
+	maxZstdDictPayloadSize = 100 * 1024 * 1024 // 100MB
+	// maxZstdDictSourceSize limits source file size read as a raw dictionary
+	maxZstdDictSourceSize = 256 * 1024 * 1024 // 256MB
 )
 
 // DataSource provides an interface for reading data during patch application.
@@ -180,10 +184,51 @@ func Apply(delta io.Reader, dataSource DataSource, dst io.Writer) error {
 			if err != nil {
 				return err
 			}
+		case protocol.DeltaOpZstdDict:
+			if err := applyZstdDict(r, dataSource, dst, size); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unexpected delta op %d", op)
 		}
 	}
 
 	return nil
+}
+
+func applyZstdDict(r io.Reader, dataSource DataSource, dst io.Writer, size uint64) error {
+	if size > maxZstdDictPayloadSize {
+		return fmt.Errorf("ZstdDict payload size %d exceeds maximum allowed %d", size, maxZstdDictPayloadSize)
+	}
+
+	frame := make([]byte, size)
+	if _, err := io.ReadFull(r, frame); err != nil {
+		return err
+	}
+
+	if _, err := dataSource.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+
+	dict, err := io.ReadAll(io.LimitReader(dataSource, int64(maxZstdDictSourceSize)+1))
+	if err != nil {
+		return err
+	}
+	if len(dict) > maxZstdDictSourceSize {
+		return fmt.Errorf("ZstdDict source size exceeds maximum allowed %d", maxZstdDictSourceSize)
+	}
+
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderDictRaw(0, dict), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return err
+	}
+	defer decoder.Close()
+
+	out, err := decoder.DecodeAll(frame, nil)
+	if err != nil {
+		return fmt.Errorf("ZstdDict decompress: %w", err)
+	}
+
+	_, err = dst.Write(out)
+	return err
 }

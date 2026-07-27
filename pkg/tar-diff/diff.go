@@ -100,6 +100,32 @@ func (g *deltaGenerator) generateForFileWithBsdiff(info *targetInfo) error {
 	return nil
 }
 
+func (g *deltaGenerator) generateForFileWithZstd(info *targetInfo) error {
+	file := info.file
+	source := info.source
+
+	if err := g.deltaWriter.SetCurrentFile(info.source.sourcePath); err != nil {
+		return err
+	}
+
+	oldData, err := g.readSourceData(source, 0, source.file.size)
+	if err != nil {
+		return err
+	}
+
+	newData, err := g.readN(file.size)
+	if err != nil {
+		return err
+	}
+
+	patch, err := zstdPatchFrom(oldData, newData, g.options.compressionLevel)
+	if err != nil {
+		return err
+	}
+
+	return g.deltaWriter.WriteZstdDict(patch)
+}
+
 func (g *deltaGenerator) generateForFileWithrollsums(info *targetInfo) error {
 	file := info.file
 	source := info.source
@@ -177,10 +203,10 @@ func (g *deltaGenerator) generateForFile(info *targetInfo) error {
 			return err
 		}
 	case maxBsdiffSize == 0 || (file.size < maxBsdiffSize && sourceFile.size < maxBsdiffSize):
-		// Use bsdiff to generate delta
-		if err := g.generateForFileWithBsdiff(info); err != nil {
-			return err
+		if g.options.binaryDiffMethod == BinaryDiffZstd {
+			return g.generateForFileWithZstd(info)
 		}
+		return g.generateForFileWithBsdiff(info)
 	case info.rollsumMatches != nil && info.rollsumMatches.matchRatio > 20:
 		// Use rollsums to generate delta
 		if err := g.generateForFileWithrollsums(info); err != nil {
@@ -262,24 +288,42 @@ func generateDelta(newFile io.ReadSeeker, deltaFile io.Writer, analysis *deltaAn
 	return nil
 }
 
+// BinaryDiffMethod selects the per-file binary diff algorithm for similar files.
+type BinaryDiffMethod int
+
+const (
+	// BinaryDiffBsdiff uses the classic bsdiff algorithm (default).
+	BinaryDiffBsdiff BinaryDiffMethod = iota
+	// BinaryDiffZstd uses zstd dictionary compression (zstd --patch-from semantics).
+	BinaryDiffZstd
+)
+
 // Options configures the behavior of the diff operation.
 type Options struct {
 	compressionLevel     int
 	maxBsdiffSize        int64
+	binaryDiffMethod     BinaryDiffMethod
 	sourcePrefixes       []string
 	ignoreSourcePrefixes []string
 	tmpDir               string
 	applyWhiteouts       bool
 }
 
-// SetCompressionLevel sets the compression level for the output diff file.
+// SetCompressionLevel sets the zstd compression level for the outer delta
+// stream and, when using BinaryDiffZstd, for per-file dictionary patches.
 func (o *Options) SetCompressionLevel(compressionLevel int) {
 	o.compressionLevel = compressionLevel
 }
 
-// SetMaxBsdiffFileSize sets the maximum file size for bsdiff operations.
+// SetMaxBsdiffFileSize sets the maximum file size for binary-diff operations
+// (bsdiff or zstd dictionary patches).
 func (o *Options) SetMaxBsdiffFileSize(maxBsdiffSize int64) {
 	o.maxBsdiffSize = maxBsdiffSize
+}
+
+// SetBinaryDiffMethod selects the per-file binary diff backend.
+func (o *Options) SetBinaryDiffMethod(method BinaryDiffMethod) {
+	o.binaryDiffMethod = method
 }
 
 // SetSourcePrefixes sets path prefixes to filter which source files can be used for delta.
@@ -313,6 +357,7 @@ func NewOptions() *Options {
 	return &Options{
 		compressionLevel:     3,
 		maxBsdiffSize:        defaultMaxBsdiffSize,
+		binaryDiffMethod:     BinaryDiffBsdiff,
 		sourcePrefixes:       nil,
 		ignoreSourcePrefixes: nil,
 	}

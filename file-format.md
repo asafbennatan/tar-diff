@@ -42,6 +42,7 @@ DeltaOpOpen = 1
 DeltaOpCopy = 2
 DeltaOpAddData = 3
 DeltaOpSeek = 4
+DeltaOpZstdDict = 5
 ```
 
 ***DeltaOpData***
@@ -49,8 +50,9 @@ Emit the bytes from `<data>` into the output stream.
 
 ***DeltaOpOpen***
 `<data>` is a the (relative) path to a file within the original
-tarball. Set the source for subsequent `DeltaOpCopy` and `DeltaAddData`
-operations to this file, and reset the source position to 0.
+tarball. Set the source for subsequent `DeltaOpCopy`, `DeltaAddData`,
+and `DeltaOpZstdDict` operations to this file, and reset the source
+position to 0.
 
 Tar-diff generates normalized paths with no `.` or `..`  elements,
 which this will never point outside the target directory. However, for
@@ -68,3 +70,10 @@ stream.
 
 ***DeltaOpSeek***
 Set the source position to `<size>`
+
+***DeltaOpZstdDict***
+`<data>` is a zstd frame compressed with the currently open source
+file as a raw dictionary (dict id 0), matching `zstd --patch-from`
+semantics. Seek the source file to offset 0, decompress `<data>` using
+the full source file content as the dictionary, and emit the
+decompressed bytes to the output stream.

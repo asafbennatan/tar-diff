@@ -188,6 +188,14 @@ func (d *deltaWriter) WriteOldFile(filename string, size uint64) error {
 	return nil
 }
 
+func (d *deltaWriter) WriteZstdDict(data []byte) error {
+	if err := d.FlushBuffer(); err != nil {
+		return err
+	}
+
+	return d.writeOp(protocol.DeltaOpZstdDict, uint64(len(data)), data)
+}
+
 func (d *deltaWriter) Write(data []byte) (int, error) {
 	n := len(data)
 	err := d.WriteContent(data)

@@ -25,8 +25,9 @@ func (p *prefixList) Set(value string) error {
 }
 
 var version = flag.Bool("version", false, "Show version")
-var compressionLevel = flag.Int("compression-level", 3, "zstd compression level")
-var maxBsdiffSize = flag.Int("max-bsdiff-size", 192, "Max file size in megabytes to consider using bsdiff, or 0 for no limit")
+var compressionLevel = flag.Int("compression-level", 3, "zstd compression level (outer delta stream and zstd binary-diff patches)")
+var maxBsdiffSize = flag.Int("max-bsdiff-size", 192, "Max file size in megabytes to consider for binary diff (bsdiff/zstd), or 0 for no limit")
+var binaryDiff = flag.String("binary-diff", "bsdiff", "Per-file binary diff method: bsdiff or zstd")
 var tmpDir = flag.String("tmp-dir", defaultTmpDir, "Directory for temporary files")
 var applyWhiteouts = flag.Bool("apply-whiteouts", false, "Apply docker/OCI whiteout files when analyzing old tar layers")
 var sourcePrefixes prefixList
@@ -94,6 +95,15 @@ func realMain() int {
 	options := tardiff.NewOptions()
 	options.SetCompressionLevel(*compressionLevel)
 	options.SetMaxBsdiffFileSize(int64(*maxBsdiffSize) * 1024 * 1024)
+	switch *binaryDiff {
+	case "bsdiff":
+		options.SetBinaryDiffMethod(tardiff.BinaryDiffBsdiff)
+	case "zstd":
+		options.SetBinaryDiffMethod(tardiff.BinaryDiffZstd)
+	default:
+		log.Printf("Error: invalid --binary-diff %q (want bsdiff or zstd)", *binaryDiff)
+		return 1
+	}
 	if len(sourcePrefixes) > 0 {
 		options.SetSourcePrefixes(sourcePrefixes)
 	}

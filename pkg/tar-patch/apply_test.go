@@ -293,6 +293,41 @@ func TestApply_DeltaOpSeek(t *testing.T) {
 	}
 }
 
+func TestApply_DeltaOpZstdDict(t *testing.T) {
+	filename := "base.txt"
+	oldData := []byte("The quick brown fox jumps over the lazy dog")
+	newData := []byte("The quick red fox runs over the lazy cat")
+
+	enc, err := zstd.NewWriter(nil,
+		zstd.WithEncoderLevel(zstd.SpeedDefault),
+		zstd.WithEncoderDictRaw(0, oldData),
+		zstd.WithEncoderConcurrency(1),
+	)
+	if err != nil {
+		t.Fatalf("create encoder: %v", err)
+	}
+	frame := enc.EncodeAll(newData, nil)
+	if err := enc.Close(); err != nil {
+		t.Fatalf("close encoder: %v", err)
+	}
+
+	delta := createDeltaStream(t, []deltaOp{
+		{code: protocol.DeltaOpOpen, size: uint64(len(filename)), data: []byte(filename)},
+		{code: protocol.DeltaOpZstdDict, size: uint64(len(frame)), data: frame},
+	})
+
+	var output bytes.Buffer
+	ds := newMockDataSource()
+	ds.AddFile(filename, oldData)
+
+	if err := Apply(delta, ds, &output); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if !bytes.Equal(output.Bytes(), newData) {
+		t.Errorf("expected output %q, got %q", newData, output.Bytes())
+	}
+}
+
 func TestApply_InvalidHeader(t *testing.T) {
 	delta := bytes.NewReader([]byte("invalid header data"))
 
