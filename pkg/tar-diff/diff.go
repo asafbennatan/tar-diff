@@ -207,9 +207,10 @@ func (g *deltaGenerator) generateForFileWithPlugin(info *targetInfo, plugin Cont
 	}
 
 	patch, err := plugin.Diff(oldData, newData)
-	if err != nil {
-		// Plugin declined this specific content; fall back to storing it
-		// whole, using the bytes already read rather than re-reading them.
+	if err != nil || len(patch) > len(newData) {
+		// Plugin declined, or its patch is larger than the content itself;
+		// fall back to storing it whole, using the bytes already read
+		// rather than re-reading them.
 		return g.deltaWriter.WriteContent(newData)
 	}
 	return g.deltaWriter.WritePluginPatch(plugin.Name(), patch)
